@@ -38,6 +38,7 @@ pub struct AccessControl {
     use_hashed_password: bool,
     users: IndexMap<String, (String, AccessPaths)>,
     anonymous: Option<AccessPaths>,
+    revoked_sessions: HashMap<String, u64>,
 }
 
 impl Default for AccessControl {
@@ -47,6 +48,7 @@ impl Default for AccessControl {
             use_hashed_password: false,
             users: IndexMap::new(),
             anonymous: Some(AccessPaths::new(AccessPerm::ReadWrite)),
+            revoked_sessions: HashMap::new(),
         }
     }
 }
@@ -109,6 +111,7 @@ impl AccessControl {
             use_hashed_password,
             users,
             anonymous,
+            revoked_sessions: HashMap::new(),
         })
     }
 
@@ -207,8 +210,29 @@ impl AccessControl {
         Ok(hex::encode(raw))
     }
 
+    /// 吊销会话令牌，使其在服务端立即失效
+    pub fn revoke_session_token(&mut self, token: &str) {
+        if token.is_empty() {
+            return;
+        }
+        let now = unix_now().as_millis() as u64;
+        self.revoked_sessions.retain(|_, exp| *exp > now);
+        let exp = hex::decode(token)
+            .ok()
+            .filter(|raw| raw.len() >= 72)
+            .and_then(|raw| raw[64..72].try_into().ok())
+            .map(u64::from_be_bytes)
+            .unwrap_or(now + SESSION_TOKEN_EXPIRATION_SECS * 1000);
+        if exp > now {
+            self.revoked_sessions.insert(token.to_string(), exp);
+        }
+    }
+
     /// 校验会话令牌，成功返回 (用户名, 权限)
     pub fn verify_session_token(&self, token: &str) -> Option<(String, AccessPaths)> {
+        if self.revoked_sessions.contains_key(token) {
+            return None;
+        }
         let raw = hex::decode(token).ok()?;
         if raw.len() < 72 {
             return None;
