@@ -406,7 +406,7 @@ function authFetch(input, init = {}) {
   if (authHeader && !headers.has("Authorization")) {
     headers.set("Authorization", authHeader);
   }
-  return fetch(input, { ...init, headers });
+  return fetch(input, { credentials: "same-origin", ...init, headers });
 }
 
 async function refreshIndexDataFromServer() {

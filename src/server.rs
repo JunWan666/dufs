@@ -310,6 +310,26 @@ impl Server {
 
         let authorization = headers.get(AUTHORIZATION);
 
+        if method.as_str() == "LOGOUT" {
+            if let Some(token) = headers
+                .get(hyper::header::COOKIE)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|cookies| extract_cookie(cookies, SESSION_COOKIE_NAME))
+            {
+                self.auth.write().unwrap().revoke_session_token(&token);
+            }
+            let cookie = format!(
+                "{SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Lax"
+            );
+            if let Ok(value) = HeaderValue::from_str(&cookie) {
+                res.headers_mut().append(hyper::header::SET_COOKIE, value);
+            }
+            // 退出登录是正常操作：吊销服务端会话并清除 Cookie 后返回 200。
+            // 若返回 401 + 认证挑战，浏览器会立刻弹出原生登录框。
+            *res.status_mut() = StatusCode::OK;
+            return Ok(res);
+        }
+
         let query = req.uri().query().unwrap_or_default();
         let mut query_params: HashMap<String, String> = form_urlencoded::parse(query.as_bytes())
             .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -412,16 +432,6 @@ impl Server {
                     }
                 }
             }
-            return Ok(res);
-        } else if method.as_str() == "LOGOUT" {
-            let cookie =
-                format!("{SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax");
-            if let Ok(value) = HeaderValue::from_str(&cookie) {
-                res.headers_mut().append(hyper::header::SET_COOKIE, value);
-            }
-            // 退出登录是正常操作：清除会话 Cookie 后返回 200。
-            // 若返回 401 + 认证挑战，浏览器会立刻弹出原生登录框。
-            *res.status_mut() = StatusCode::OK;
             return Ok(res);
         }
 

@@ -189,9 +189,9 @@ fn auth_logout(
 ) -> Result<(), Error> {
     let url = format!("{}index.html", server.url());
     let resp = fetch!(b"LOGOUT", &url).send()?;
-    assert_eq!(resp.status(), 401);
-    let resp = send_with_digest_auth(fetch!(b"LOGOUT", &url), "user", "pass")?;
-    assert_eq!(resp.status(), 401);
+    assert_eq!(resp.status(), 200);
+    let resp = fetch!(b"LOGOUT", &url).basic_auth("user", Some("pass")).send()?;
+    assert_eq!(resp.status(), 200);
     Ok(())
 }
 
@@ -403,5 +403,65 @@ fn token_auth(#[with(&["-a", "user:pass@/"])] server: TestServer) -> Result<(), 
     let url = format!("{}index.html?token={token}", server.url());
     let resp = fetch!(b"GET", &url).send()?;
     assert_eq!(resp.status(), 200);
+    Ok(())
+}
+
+#[rstest]
+fn logout_revokes_session_cookie_and_expires_cookie(
+    #[with(&["--auth", "user:pass@/:rw", "-A"])] server: TestServer,
+) -> Result<(), Error> {
+    // 1. Login via CHECKAUTH to obtain session cookie
+    let resp = fetch!(b"CHECKAUTH", server.url())
+        .basic_auth("user", Some("pass"))
+        .send()?;
+    assert_eq!(resp.status(), 200);
+    let set_cookie = resp
+        .headers()
+        .get("set-cookie")
+        .expect("CHECKAUTH should set dufs_session cookie")
+        .to_str()?;
+    let cookie_pair = set_cookie
+        .split(';')
+        .next()
+        .expect("cookie pair")
+        .to_string();
+    assert!(cookie_pair.starts_with("dufs_session="));
+
+    // 2. Session cookie works for authenticated requests
+    let resp = fetch!(b"GET", server.url())
+        .header("Cookie", &cookie_pair)
+        .send()?;
+    assert_eq!(resp.status(), 200);
+
+    // 3. LOGOUT with session cookie clears cookie (Max-Age=0 + Expires) and revokes session server-side
+    let resp = fetch!(b"LOGOUT", server.url())
+        .header("Cookie", &cookie_pair)
+        .send()?;
+    assert_eq!(resp.status(), 200);
+    let logout_cookie = resp
+        .headers()
+        .get("set-cookie")
+        .expect("LOGOUT should send Set-Cookie to expire session")
+        .to_str()?;
+    assert!(logout_cookie.contains("dufs_session=;"));
+    assert!(logout_cookie.contains("Max-Age=0"));
+    assert!(logout_cookie.contains("Expires=Thu, 01 Jan 1970 00:00:00 GMT"));
+
+    // 4. Reusing the logged-out session cookie must be rejected by the server
+    let resp = fetch!(b"GET", server.url())
+        .header("Cookie", &cookie_pair)
+        .send()?;
+    assert_eq!(resp.status(), 401);
+
+    // 5. LOGOUT without credentials must still return 200 and expire the cookie
+    let resp = fetch!(b"LOGOUT", server.url()).send()?;
+    assert_eq!(resp.status(), 200);
+    let anon_logout_cookie = resp
+        .headers()
+        .get("set-cookie")
+        .expect("anonymous LOGOUT should still clear cookie")
+        .to_str()?;
+    assert!(anon_logout_cookie.contains("dufs_session=;"));
+    assert!(anon_logout_cookie.contains("Max-Age=0"));
     Ok(())
 }
